@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Things Cloud login",
+        "description": "This uses the Things apps' own sync service, which Cultured Code does not document or support. It starts read-only. Changes can be turned on later in the options.",
+        "data": { "email": "Email", "password": "Password", "tag": "Tag to show" }
+      },
+      "reauth_confirm": {
+        "title": "Things Cloud login",
+        "description": "Things Cloud no longer accepts the saved password.",
+        "data": { "password": "Password" }
+      }
+    },
+    "error": {
+      "invalid_auth": "Things Cloud refused the email or password.",
+      "cannot_connect": "Things Cloud can't be reached, or it answered in an unknown way."
+    },
+    "abort": {
+      "already_configured": "This account and tag are already set up.",
+      "reauth_successful": "The new password works."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Changes",
+        "data": { "allow_writes": "Allow changes to Things" },
+        "data_description": { "allow_writes": "Off: Home Assistant only reads. On: adding, completing and editing on the list also changes Things." }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "domain": "things_home",
+  "name": "Things (unofficial)",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/henryhayes44/ha-things-home",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/henryhayes44/ha-things-home/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
