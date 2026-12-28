@@ -84,15 +84,15 @@ class ThingsTodoList(CoordinatorEntity[ThingsCoordinator], TodoListEntity):
         return task
 
     async def async_create_todo_item(self, item: TodoItem) -> None:
-        """Add a to-do with the tag, or put back one that was just taken off the list."""
+        """Add a to-do with the tag, for today unless it has a date, or put back one that was just taken off the list."""
         title, day = _with_time(item.summary or "", item.due), _day(item.due)
         uid, at = self._untagged.pop(title, ("", 0.0))
         if uid and time.monotonic() - at < UNDO_SECONDS:
             await self.coordinator.async_write(
                 uid, lambda s: update_change(tg=[*(self._task(s, uid).get("tg") or []), self._tag()]))
             return
-        uid = new_id()
-        await self.coordinator.async_write(uid, lambda s: create_change(title, day, self._tag(), dt_util.now().date()))
+        uid, today = new_id(), dt_util.now().date()
+        await self.coordinator.async_write(uid, lambda s: create_change(title, day or today, self._tag(), today))
         self._created[uid] = time.monotonic()
 
     async def async_update_todo_item(self, item: TodoItem) -> None:

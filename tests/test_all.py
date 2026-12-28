@@ -121,6 +121,24 @@ async def test_write(hass, cloud):
     assert cloud.commits[-1][x]["p"]["tg"] == [OTHER, HOME] and "From phone" in await items(hass)
 
 
+async def test_new_todos_default_to_today(hass, cloud, freezer):
+    await hass.config.async_set_time_zone("America/New_York")
+    freezer.move_to("2026-12-29T02:00:00+00:00")  # still the evening of the 28th in New York
+    x = new_id()
+    cloud.log = [{HOME: tag("Home")}, {x: task("Undated")}]
+    await setup(hass)
+    await call(hass, "add_item", item="No date")
+    await call(hass, "add_item", item="Dated", due_date="2027-01-08")
+    got = await items(hass)
+    assert got["No date"]["due"] == "2026-12-28" and got["Dated"]["due"] == "2027-01-08"
+    p = cloud.commits[0][got["No date"]["uid"]]["p"]
+    assert p["st"] == 1 and p["sr"] == p["tir"] == _day_ts(date(2026, 12, 28)) and p["dd"] is None
+    # putting back an undated to-do after a delete does not give it a date
+    await call(hass, "remove_item", item=x)
+    await call(hass, "add_item", item="Undated")
+    assert "due" not in (await items(hass))["Undated"]
+
+
 async def test_conflict_and_lost_answers(hass, cloud):
     x = new_id()
     cloud.log = [{HOME: tag("Home")}, {x: task("X")}]

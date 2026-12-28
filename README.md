@@ -7,6 +7,7 @@ working at any time. A malformed write can damage a Things account, so try it on
 
 - It starts read-only. Turn on "Allow changes to Things" in the integration's options.
 - The tag must already exist in Things.
+- A to-do added without a date is scheduled for today, in Home Assistant's time zone.
 - Deleting on the list only removes the tag. A to-do added less than a minute earlier goes to the Things Trash instead.
 - Repeating to-dos are shown but can only be changed in Things.
 - A time of day is kept in the title, because reminders are not supported.
