@@ -24,9 +24,10 @@
   "options": {
     "step": {
       "init": {
-        "title": "Changes",
-        "data": { "allow_writes": "Allow changes to Things" },
-        "data_description": { "allow_writes": "Off: Home Assistant only reads. On: adding, completing and editing on the list also changes Things." }
+        "title": "Options",
+        "data": { "allow_writes": "Allow changes to Things", "list_all": "Add a second list with every open to-do" },
+        "data_description": { "allow_writes": "Off: Home Assistant only reads. On: adding, completing and editing on the list also changes Things.",
+          "list_all": "The second list is hidden from dashboards, but any app or user with access to Home Assistant can read it." }
       }
     }
   }

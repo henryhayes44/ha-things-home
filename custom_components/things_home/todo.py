@@ -1,4 +1,4 @@
-"""The tagged to-dos as a Home Assistant to-do list."""
+"""The tagged to-dos, and if wanted all to-dos, as Home Assistant to-do lists."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from typing import Any
 from homeassistant.components.todo import TodoItem, TodoItemStatus, TodoListEntity, TodoListEntityFeature
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_TAG
+from .const import CONF_LIST_ALL, CONF_TAG, DOMAIN
 from .coordinator import ThingsConfigEntry, ThingsCoordinator
 from .model import DONE, OPEN, ThingsState, create_change, day_fields, new_id, update_change
 
@@ -23,8 +24,14 @@ UNDO_SECONDS = 60
 
 async def async_setup_entry(hass: HomeAssistant, entry: ThingsConfigEntry,
                             async_add_entities: AddConfigEntryEntitiesCallback) -> None:
-    """Add the list."""
+    """Add the lists."""
     async_add_entities([ThingsTodoList(entry.runtime_data)])
+    if entry.options.get(CONF_LIST_ALL):
+        async_add_entities([ThingsAllList(entry.runtime_data)])
+        return
+    registry = er.async_get(hass)
+    if old := registry.async_get_entity_id("todo", DOMAIN, f"{entry.entry_id}_all"):
+        registry.async_remove(old)
 
 
 class ThingsTodoList(CoordinatorEntity[ThingsCoordinator], TodoListEntity):
@@ -68,7 +75,7 @@ class ThingsTodoList(CoordinatorEntity[ThingsCoordinator], TodoListEntity):
         return [
             TodoItem(uid=uid, summary=t.get("tt") or "Untitled", due=ThingsState.due(t, today),
                      status=TodoItemStatus.COMPLETED if t.get("ss") == DONE else TodoItemStatus.NEEDS_ACTION)
-            for uid, t in self.coordinator.state.tagged(tag, dt_util.utcnow())
+            for uid, t in self.coordinator.state.todos(dt_util.utcnow(), tag)
         ]
 
     def _tag(self) -> str:
@@ -135,6 +142,48 @@ class ThingsTodoList(CoordinatorEntity[ThingsCoordinator], TodoListEntity):
             await self.coordinator.async_write(uid, build)
             if self._created.pop(uid, None) is None:
                 self._untagged[title] = (uid, time.monotonic())
+
+
+class ThingsAllList(ThingsTodoList):
+    """Every open to-do in Things, with its project, area and tags in the description."""
+
+    _attr_icon = "mdi:checkbox-multiple-marked-circle-outline"
+    _attr_entity_registry_visible_default = False
+
+    def __init__(self, coordinator: ThingsCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_all"
+        self._attr_name = "Things All"
+
+    @property
+    def available(self) -> bool:
+        """Stay available on the local copy, whether or not the tag exists."""
+        return True
+
+    @property
+    def todo_items(self) -> list[TodoItem]:
+        """Return every to-do."""
+        state, today = self.coordinator.state, dt_util.now().date()
+        return [
+            TodoItem(uid=uid, summary=t.get("tt") or "Untitled", due=ThingsState.due(t, today), description=state.details(t),
+                     status=TodoItemStatus.COMPLETED if t.get("ss") == DONE else TodoItemStatus.NEEDS_ACTION)
+            for uid, t in state.todos(dt_util.utcnow())
+        ]
+
+    async def async_create_todo_item(self, item: TodoItem) -> None:
+        """Add a to-do without a tag, for today unless it has a date."""
+        title, today = _with_time(item.summary or "", item.due), dt_util.now().date()
+        await self.coordinator.async_write(new_id(), lambda s: create_change(title, _day(item.due) or today, None, today))
+
+    async def async_delete_todo_items(self, uids: list[str]) -> None:
+        """Move to-dos to the Things Trash, where they can be put back."""
+        for uid in uids:
+
+            def build(state: ThingsState, uid: str = uid) -> dict[str, Any]:
+                self._task(state, uid)
+                return update_change(tr=True)
+
+            await self.coordinator.async_write(uid, build)
 
 
 def _day(due: date | datetime | None) -> date | None:

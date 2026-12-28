@@ -18,9 +18,10 @@ NEWEST_TASK = 7
 OPEN, CANCELED, DONE = 0, 2, 3
 
 # what is kept of each task: title, status, stop date, start date, deadline, trashed, type, tags, created,
-# the project and heading it is in, and the markers that say it repeats. Notes and checklists are never stored.
-_KEEP = ("tt", "ss", "sp", "sr", "dd", "tr", "tp", "tg", "cd", "pr", "agr")
-_REFS = ("tg", "pr", "agr")
+# inbox/anytime/someday, the area, project and heading it is in, and the markers that say it repeats. Notes and checklists are never stored.
+_KEEP = ("tt", "ss", "sp", "sr", "dd", "tr", "tp", "tg", "cd", "st", "ar", "pr", "agr")
+_REFS = ("tg", "ar", "pr", "agr")
+_KEEP_VERSION = 2  # raise this when more is kept, so that the history is read again from the start
 _REPEAT = ("rr", "rp", "rt", "icsd", "acrd")
 
 
@@ -71,17 +72,20 @@ class ThingsState:
 
     def __init__(self, data: dict[str, Any] | None = None) -> None:
         data = data or {}
+        if data.get("keep") != _KEEP_VERSION:
+            data = {"key": data.get("key")}
         self.key: str | None = data.get("key")
         self.index: int = data.get("index", 0)
         self.schema: int = data.get("schema", 0)
         self.newer: bool = data.get("newer", False)
         self.tasks: dict[str, dict[str, Any]] = data.get("tasks", {})
         self.tags: dict[str, str] = data.get("tags", {})
+        self.areas: dict[str, str] = data.get("areas", {})
 
     def as_dict(self) -> dict[str, Any]:
         """Return the state for storage."""
-        return {"key": self.key, "index": self.index, "schema": self.schema, "newer": self.newer,
-                "tasks": self.tasks, "tags": self.tags}
+        return {"keep": _KEEP_VERSION, "key": self.key, "index": self.index, "schema": self.schema, "newer": self.newer,
+                "tasks": self.tasks, "tags": self.tags, "areas": self.areas}
 
     @property
     def write_block(self) -> str | None:
@@ -99,15 +103,17 @@ class ThingsState:
                     if target := p.get("dloid"):
                         self.tasks.pop(current_id(target), None)
                         self.tags.pop(current_id(target), None)
+                        self.areas.pop(current_id(target), None)
                 elif m := _TASK.match(kind):
                     if m[1] and int(m[1]) > NEWEST_TASK:
                         self.newer = True
                     self._task(current_id(raw_id), action, p)
-                elif re.match(r"^Tag\d*$", kind):
+                elif m := re.match(r"^(Tag|Area)\d*$", kind):
+                    names = self.tags if m[1] == "Tag" else self.areas
                     if action == 2:
-                        self.tags.pop(current_id(raw_id), None)
+                        names.pop(current_id(raw_id), None)
                     elif "tt" in p:
-                        self.tags[current_id(raw_id)] = p["tt"] or ""
+                        names[current_id(raw_id)] = p["tt"] or ""
 
     def _task(self, uid: str, action: Any, p: dict[str, Any]) -> None:
         if action == 2:
@@ -128,11 +134,11 @@ class ThingsState:
         """Return the id of the tag with this title, ignoring case."""
         return next((i for i, t in self.tags.items() if t.casefold() == title.casefold()), None)
 
-    def tagged(self, tag: str, now: datetime) -> list[tuple[str, dict[str, Any]]]:
-        """Open to-dos with this tag, plus the ones completed in the last day, oldest first."""
+    def todos(self, now: datetime, tag: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+        """Open to-dos, all or only those with this tag, plus the ones completed in the last day, oldest first."""
         found = [
             (i, t) for i, t in self.tasks.items()
-            if tag in (t.get("tg") or []) and not t.get("tp") and not self._trashed(t)
+            if (tag is None or tag in (t.get("tg") or [])) and not t.get("tp") and not self._trashed(t)
             and not t.get("rr") and not t.get("rp")  # the hidden template of a repeating to-do
             and ((t.get("ss") or OPEN) == OPEN or (t["ss"] == DONE and (t.get("sp") or 0) > now.timestamp() - 86400))
         ]
@@ -144,6 +150,26 @@ class ThingsState:
             return True
         parents = [self.tasks.get(i) for i in (*(task.get("pr") or []), *(task.get("agr") or []))]
         return depth < 3 and any(p and self._trashed(p, depth + 1) for p in parents)
+
+    def details(self, task: dict[str, Any]) -> str | None:
+        """Say in words where the to-do is in Things, one fact per line."""
+        project, area, item = None, None, task
+        for _ in range(3):  # to-do, heading, project
+            if item.get("tp") == 1:
+                project = item.get("tt")
+            area = area or next((self.areas[i] for i in item.get("ar") or [] if i in self.areas), None)
+            parents = [self.tasks.get(i) for i in (*(item.get("agr") or []), *(item.get("pr") or []))]
+            if (item := next((p for p in parents if p), None)) is None:
+                break
+        facts = {
+            "Project": project,
+            "Area": area,
+            "Tags": ", ".join(self.tags[i] for i in task.get("tg") or [] if i in self.tags),
+            "Deadline": _ts_day(task.get("dd")),
+            "List": None if task.get("sr") else {0: "Inbox", 2: "Someday"}.get(task.get("st")),
+            "Repeats": "yes, so it can only be changed in Things" if any(task.get(k) for k in _REPEAT) else None,
+        }
+        return "\n".join(f"{k}: {v}" for k, v in facts.items() if v) or None
 
     @staticmethod
     def due(task: dict[str, Any], today: date) -> date | None:
@@ -169,11 +195,11 @@ def _when(day: date | None, today: date, empty: int) -> dict[str, Any]:
     return {"st": 2 if day > today else 1, "sr": ts, "tir": ts}
 
 
-def create_change(title: str, day: date | None, tag: str, today: date) -> dict[str, Any]:
+def create_change(title: str, day: date | None, tag: str | None, today: date) -> dict[str, Any]:
     """Build a new to-do. Every field Things itself sends must be there, and `md` must be null."""
     return {"t": 0, "e": "Task7", "p": {
         "tp": 0, "dds": None, "rt": [], "rmd": None, "ss": OPEN, "tr": False, "dl": [], "icp": False,
-        "ar": [], "tt": title, "do": 0, "lai": None, "tg": [tag], "agr": [], "ix": 0, "cd": time.time(),
+        "ar": [], "tt": title, "do": 0, "lai": None, "tg": [tag] if tag else [], "agr": [], "ix": 0, "cd": time.time(),
         "lt": False, "icc": 0, "md": None, "ti": 0, "dd": None, "ato": None,
         "nt": {"_t": "tx", "ch": 0, "v": "", "t": 1}, "icsd": None, "pr": [], "rp": None, "acrd": None,
         "sp": None, "sb": 0, "rr": None, "xx": {"sn": {}, "_t": "oo"}, **_when(day, today, 0),

@@ -14,7 +14,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 
 from .api import ThingsAuthError, ThingsClient, ThingsError
-from .const import CONF_ALLOW_WRITES, CONF_TAG, DEFAULT_TAG, DOMAIN
+from .const import CONF_ALLOW_WRITES, CONF_LIST_ALL, CONF_TAG, DEFAULT_TAG, DOMAIN
 from .coordinator import ThingsConfigEntry
 
 _PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password"))
@@ -72,11 +72,12 @@ class ThingsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ThingsOptionsFlow(OptionsFlow):
-    """Turn writing on or off."""
+    """Turn writing and the second list on or off."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Only step."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         return self.async_show_form(step_id="init", data_schema=vol.Schema({
-            vol.Required(CONF_ALLOW_WRITES, default=self.config_entry.options.get(CONF_ALLOW_WRITES, False)): bool}))
+            vol.Required(key, default=self.config_entry.options.get(key, False)): bool
+            for key in (CONF_ALLOW_WRITES, CONF_LIST_ALL)}))

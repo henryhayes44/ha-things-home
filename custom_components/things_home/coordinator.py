@@ -1,4 +1,4 @@
-"""Keeps a copy of the tagged to-dos and writes changes back."""
+"""Keeps a copy of the to-dos and writes changes back."""
 
 from __future__ import annotations
 

@@ -2,12 +2,13 @@ from datetime import date, datetime, timedelta, UTC
 import uuid
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 from custom_components.things_home.model import (ThingsState, b58encode, create_change, current_id, new_id, valid_id, _day_ts)
 
 HOME, OTHER = new_id(), new_id()
-E = "todo.things_home"
+E, ALL = "todo.things_home", "todo.things_all"
 FULL = {"tp": 0, "ss": 0, "tr": False, "sr": None, "dd": None, "rr": None, "rp": None, "rt": [], "icsd": None,
         "acrd": None, "pr": [], "agr": [], "sp": None}
 
@@ -20,9 +21,9 @@ def tag(title):
     return {"t": 0, "e": "Tag4", "p": {"tt": title}}
 
 
-async def setup(hass, writes=True, **data):
+async def setup(hass, writes=True, list_all=False, **data):
     e = MockConfigEntry(domain="things_home", data={"email": "me@example.com", "password": "p@ss wörd", "tag": "Home", **data},
-                        options={"allow_writes": writes})
+                        options={"allow_writes": writes, "list_all": list_all})
     e.add_to_hass(hass)
     await hass.config_entries.async_setup(e.entry_id)
     await hass.async_block_till_done()
@@ -34,10 +35,10 @@ async def tick(hass, s=61):
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def items(hass):
-    r = await hass.services.async_call("todo", "get_items", {"entity_id": E, "status": ["needs_action", "completed"]},
+async def items(hass, e=E):
+    r = await hass.services.async_call("todo", "get_items", {"entity_id": e, "status": ["needs_action", "completed"]},
                                        blocking=True, return_response=True)
-    return {i["summary"]: i for i in r[E]["items"]}
+    return {i["summary"]: i for i in r[e]["items"]}
 
 
 async def call(hass, service, **d):
@@ -219,7 +220,58 @@ async def test_flow(hass, cloud):
     assert f["type"] == "create_entry" and f["options"] == {"allow_writes": False}
     await hass.async_block_till_done()
     o = await hass.config_entries.options.async_init(f["result"].entry_id)
-    o = await hass.config_entries.options.async_configure(o["flow_id"], {"allow_writes": True})
+    o = await hass.config_entries.options.async_configure(o["flow_id"], {"allow_writes": True, "list_all": True})
     await hass.async_block_till_done()
+    assert hass.states.get(ALL)
     assert f["result"].runtime_data.config_entry.options["allow_writes"]
     assert await hass.config_entries.async_remove(f["result"].entry_id)
+
+
+async def test_all_list(hass, cloud, hass_storage):
+    area, proj, head, a, b, c, r = (new_id() for _ in range(7))
+    cloud.log = [
+        {HOME: tag("Home")}, {OTHER: tag("Work")}, {area: {"t": 0, "e": "Area3", "p": {"tt": "Job"}}},
+        {proj: task("Launch", tp=1, tags=[], ar=[area])}, {head: task("Phase 1", tp=2, tags=[], pr=[proj])},
+        {a: task("Under heading", tags=[OTHER], agr=[head], st=1, dd=_day_ts(date(2031, 1, 5)))},
+        {b: task("Loose", tags=[], st=0)}, {c: task("Milk", st=2)}, {r: task("Daily", tags=[], rt=[new_id()])},
+        {new_id(): task("gone", tags=[], tr=True)}, {new_id(): task("template", tags=[], rr={"x": 1})},
+    ]
+    e = await setup(hass, list_all=True)
+    assert set(await items(hass)) == {"Milk"}
+    got = await items(hass, ALL)
+    assert {k: v.get("description") for k, v in got.items()} == {
+        "Under heading": "Project: Launch\nArea: Job\nTags: Work\nDeadline: 2031-01-05", "Loose": "List: Inbox",
+        "Milk": "Tags: Home\nList: Someday", "Daily": "Repeats: yes, so it can only be changed in Things"}
+    entry = er.async_get(hass).async_get(ALL)
+    assert entry.hidden_by is er.RegistryEntryHider.INTEGRATION
+    await call(hass, "update_item", entity_id=ALL, item=a, status="completed")
+    assert set(cloud.commits[-1][a]["p"]) == {"md", "ss", "sp"}
+    await call(hass, "update_item", entity_id=ALL, item=b, rename="Loose 2")
+    assert set(cloud.commits[-1][b]["p"]) == {"md", "tt"}
+    await call(hass, "remove_item", entity_id=ALL, item=c)
+    assert set(cloud.commits[-1][c]["p"]) == {"md", "tr"} and not await items(hass)
+    await call(hass, "add_item", entity_id=ALL, item="New")
+    p = list(cloud.commits[-1].values())[0]["p"]
+    assert p["tg"] == [] and len(p) == 34 and p["md"] is None and "New" in await items(hass, ALL) and not await items(hass)
+    n = len(cloud.commits)
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "remove_item", entity_id=ALL, item=r)
+    assert len(cloud.commits) == n
+    hass.config_entries.async_update_entry(e, options={"allow_writes": True, "list_all": False})
+    await hass.async_block_till_done()
+    assert hass.states.get(ALL) is None and er.async_get(hass).async_get(ALL) is None and hass.states.get(E)
+
+
+async def test_old_copy_is_rebuilt(hass, cloud, hass_storage):
+    x, area = new_id(), new_id()
+    cloud.log = [{HOME: tag("Home")}, {area: {"t": 0, "e": "Area3", "p": {"tt": "Job"}}}, {x: task("A", ar=[area])}]
+    e = MockConfigEntry(domain="things_home", data={"email": "me@example.com", "password": "p@ss wörd", "tag": "Home"},
+                        options={"allow_writes": True, "list_all": True})
+    key = f"things_home.{e.entry_id}"
+    hass_storage[key] = {"version": 1, "minor_version": 1, "key": key, "data": {
+        "key": "hist-1", "index": 3, "schema": 301, "newer": False, "tags": {HOME: "Home"},
+        "tasks": {x: {"seen": True, "tt": "A", "tg": [HOME]}}}}
+    e.add_to_hass(hass)
+    await hass.config_entries.async_setup(e.entry_id)
+    await hass.async_block_till_done()
+    assert (await items(hass, ALL))["A"]["description"] == "Area: Job\nTags: Home" and set(await items(hass)) == {"A"}
